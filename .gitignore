@@ -1,1 +1,26 @@
+# Local environment files and secrets. Keep the documented template in Git.
 .env
+.env.*
+!.env.example
+
+# JavaScript dependencies and generated frontend output.
+node_modules/
+dist/
+coverage/
+.vite/
+npm-debug.log*
+
+# Go build artifacts and local caches.
+/backend/perkly
+/backend/*.exe
+/backend/*.test
+/backend/coverage.out
+
+# Editor and operating-system files.
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# TypeScript incremental build state.
+*.tsbuildinfo

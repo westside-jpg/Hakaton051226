@@ -11,7 +11,7 @@ export default function App() {
 
     const GetItems = async () => {
         try {
-            const response = await fetch("http://localhost:8080/api/get-items")
+            const response = await fetch("/api/get-items")
             const data = await response.json()
 
             if (response.ok) {
@@ -29,7 +29,7 @@ export default function App() {
         if (title.trim() === "") return
 
         try {
-            const response = await fetch("http://localhost:8080/api/add-item", {
+            const response = await fetch("/api/add-item", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ title: title }),
