@@ -103,11 +103,11 @@ The frontend calls the relative route `/api/demand/baseline`; Vite proxies it to
 `NewBaselinePipeline(WEATHER_LOCATION)` initializes:
 
 - `model: WeekdayAverageModel{}` — same-weekday sales average strictly before target date.
-- `stages: []EnrichmentStage{WriteoffHistoryStage{}}` — attaches same-weekday writeoff baseline and observation count, without changing order quantity.
+- `stages: []EnrichmentStage{WriteoffHistoryStage{}}` — attaches same-weekday writeoff baseline and observation count; half the baseline is added to order quantity.
 - `automaticProvider: NewOpenMeteoContextProvider(...)` — fetches city-level weather; defaults to Владивосток if `WEATHER_LOCATION` is blank. If weather lookup is unavailable or target is beyond the available forecast range, the pipeline continues with unavailable/out-of-range context.
 - `factorEvaluator: StubFactorEvaluator{}` — makes placeholder proposals for weekend, available weather, and manager note. No LLM is called and multipliers are not applied.
 
-`Pipeline.Run` validates model/date, gets sales forecasts, creates `Item`s, applies enrichment stages, fetches automatic context, asks the evaluator for factor assessment, then calls `GeneralLinearModelFunction` for each SKU and rounds quantity up/clamps at zero. Despite its name, `GeneralLinearModelFunction` currently just returns the baseline unchanged. Thus output amount is effectively the rounded sales baseline; no stock position is considered.
+`Pipeline.Run` validates model/date, gets sales forecasts, creates `Item`s, applies enrichment stages, fetches automatic context and factor assessment, then calculates `ceil(max(0, sales baseline + writeoff baseline / 2))`. GLM is not used. No stock position is considered.
 
 ## Requirements remembered from the user
 

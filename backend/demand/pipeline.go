@@ -137,27 +137,22 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 	if evaluator == nil {
 		evaluator = StubFactorEvaluator{}
 	}
-	factors := evaluator.Evaluate(FactorEvaluationInput{
+	_ = evaluator.Evaluate(FactorEvaluationInput{
 		AutomaticContext:   automaticContext,
 		ManagerInstruction: request.ManagerInstruction,
 	})
 	for i := range items {
-		prediction, err := GeneralLinearModelFunction(GeneralLinearModelInput{
-			Baseline: items[i].SalesBaseline,
-			Factors:  factors,
-			Position: items[i].Position,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("calculate order quantity for %q: %w", items[i].Position, err)
-		}
+		// Add half of the same-weekday writeoff average to the sales baseline.
+		// Keep the arithmetic deterministic; assessed contextual factors are not
+		// applied to quantities until an explicit policy is defined.
+		prediction := items[i].SalesBaseline + items[i].WriteoffBaseline/2
 		items[i].Quantity = int(math.Ceil(math.Max(0, prediction)))
 	}
 	return items, nil
 }
 
-// WriteoffHistoryStage attaches historical writeoffs for the same weekday as a
-// separate signal. It deliberately does not change Quantity: that remains the sales
-// demand baseline until an explicit, reviewed stock/waste policy is added.
+// WriteoffHistoryStage attaches historical writeoffs for the same weekday. The
+// pipeline adds half of this average to the sales baseline when calculating quantity.
 type WriteoffHistoryStage struct{}
 
 func (WriteoffHistoryStage) Apply(request Request, items []Item) error {

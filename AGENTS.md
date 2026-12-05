@@ -4,7 +4,7 @@
 
 This is a hackathon prototype for “Вжух и Суши”: recommend how much each store should order from the internal production shop for a selected date. A manager reviews the recommendation. The longer-term goal is to reduce waste without losing sales, with a possible 1C-compatible order export.
 
-Keep the prototype small and easy to replace as partner data and requirements become clearer. The current model is a weekday sales average, not a trained GLM or a finished ordering policy. Do not describe its output as a final order quantity based on inventory.
+Keep the prototype small and easy to replace as partner data and requirements become clearer. Current quantity uses a weekday sales average plus half the same-weekday writeoff average. This is not a trained GLM or a finished ordering policy. Do not describe its output as a final order quantity based on inventory.
 
 ## Architecture and entry points
 
@@ -12,8 +12,8 @@ Keep the prototype small and easy to replace as partner data and requirements be
 - `backend/main.go` — starts Gin and registers the demand route. The backend intentionally has no PostgreSQL, Redis, seed-data, or demo-items setup.
 - `backend/routers/demand.go` — HTTP validation, multipart upload handling, pipeline invocation, and downloadable XLSX response.
 - `backend/demand/xlsx.go` — reads `date`, `sku`, and `qty` from an XLSX worksheet; derives weekday from `date`, never from `DOW`.
-- `backend/demand/pipeline.go` — interchangeable model and enrichment stages. Current model is `WeekdayAverageModel`; writeoffs are attached as a separate signal.
-- `backend/demand/factors.go` — automatic date/weather context and manager-factor contracts. Weather currently comes from Open-Meteo; factor evaluation is a stub. `GeneralLinearModelFunction` currently returns the baseline unchanged; it is not a fitted GLM.
+- `backend/demand/pipeline.go` — interchangeable model and enrichment stages. Current quantity is sales baseline plus half the writeoff baseline.
+- `backend/demand/factors.go` — automatic date/weather context and manager-factor contracts. Weather currently comes from Open-Meteo; factor evaluation is a stub. GLM is not used to calculate current quantity.
 - `backend/demand/export.go` — writes the resulting order workbook.
 - `backend/prodazhi_synthetic_3_mesyaca.xlsx` and `backend/spisaniya_synthetic_3_mesyaca.xlsx` — synthetic example workbooks.
 - `nginx/default.conf` — public gateway: `/api/` goes to backend; other routes go to frontend.
@@ -34,12 +34,12 @@ Both workbooks currently require columns `date`, `sku`, and `qty`. Additional co
 ## Calculation behavior and limits
 
 1. `WeekdayAverageModel` averages each SKU’s recorded sales strictly before `target_date` that have the same weekday as the target. It returns a fractional baseline and observation count.
-2. `WriteoffHistoryStage` calculates same-weekday writeoff history and stores it on the item separately. It does not currently change order quantity.
+2. `WriteoffHistoryStage` calculates same-weekday writeoff history. Half the average writeoff is added to the sales baseline.
 3. `NewBaselinePipeline` builds date context and requests weather for the configured location. `WEATHER_LOCATION` defaults to Владивосток. Weather is city-level, not store-level; unavailable/out-of-range weather should not make the baseline fail.
 4. `StubFactorEvaluator` records placeholder factor proposals for weekend, available weather, and manager notes. It does not call an LLM and does not apply multipliers.
-5. `GeneralLinearModelFunction` currently returns the baseline unchanged. Quantity is then rounded up and clamped at zero.
+5. Quantity is `ceil(max(0, sales baseline + writeoff baseline / 2))`.
 
-Inventory on hand, inbound stock, shelf life, stockouts/lost sales, holidays, payroll calendars, promotions, and local events are not yet used to calculate order quantities. Treat the current result as a sales baseline only. Keep the final stock/order policy deterministic and auditable; an LLM may later produce a human-readable explanation from structured calculation inputs, but must not invent quantities or factors.
+Inventory on hand, inbound stock, shelf life, stockouts/lost sales, holidays, payroll calendars, promotions, and local events are not yet used to calculate order quantities. Treat the current result as a simple sales/writeoff recommendation, not an inventory-aware final order. Keep quantity rules deterministic and auditable; an LLM may later produce a human-readable explanation from structured calculation inputs, but must not invent quantities or factors.
 
 ## Running locally
 
