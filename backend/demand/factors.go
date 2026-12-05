@@ -288,7 +288,7 @@ type FactorEvaluationInput struct {
 }
 
 type FactorEvaluator interface {
-	Evaluate(FactorEvaluationInput) FactorAssessment
+	Evaluate(context.Context, FactorEvaluationInput) (FactorAssessment, error)
 }
 
 // EvaluateFactorsWithLLM is the mock implementation. Replace its body with the LLM
@@ -332,8 +332,13 @@ func EvaluateFactorsWithLLM(input FactorEvaluationInput) FactorAssessment {
 
 type StubFactorEvaluator struct{}
 
-func (StubFactorEvaluator) Evaluate(input FactorEvaluationInput) FactorAssessment {
-	return EvaluateFactorsWithLLM(input)
+func (StubFactorEvaluator) Evaluate(_ context.Context, input FactorEvaluationInput) (FactorAssessment, error) {
+	assessment := EvaluateFactorsWithLLM(input)
+	assessment.Status = "fallback"
+	for i := range assessment.Proposals {
+		assessment.Proposals[i].Status = "fallback"
+	}
+	return assessment, nil
 }
 
 // GeneralLinearModelInput makes the baseline and assessed factor contract available

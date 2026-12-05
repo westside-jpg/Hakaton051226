@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -44,6 +45,16 @@ func handleBaselineRequest(c *gin.Context, pipeline demand.Pipeline) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "manager_instruction must be 1000 characters or fewer"})
 		return
 	}
+	salaryDay, err := parseOptionalBool(c.PostForm("salary_day"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "salary_day must be true or false"})
+		return
+	}
+	holiday, err := parseOptionalBool(c.PostForm("holiday"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "holiday must be true or false"})
+		return
+	}
 
 	sales, err := readUploadedWorkbook(c, "sales_file", "xl/worksheets/sheet2.xml")
 	if err != nil {
@@ -61,6 +72,8 @@ func handleBaselineRequest(c *gin.Context, pipeline demand.Pipeline) {
 		Sales:              sales,
 		Writeoffs:          writeoffs,
 		ManagerInstruction: managerInstruction, // Accepted for the later subjective-factor stage.
+		SalaryDay:          salaryDay,
+		Holiday:            holiday,
 	}
 	items, err := pipeline.Run(request)
 	if err != nil {
@@ -78,6 +91,18 @@ func handleBaselineRequest(c *gin.Context, pipeline demand.Pipeline) {
 	c.Header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", workbook.Bytes())
+}
+
+func parseOptionalBool(value string) (*bool, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, nil
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
 }
 
 func parseTargetDate(value string) (time.Time, error) {

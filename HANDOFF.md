@@ -82,8 +82,9 @@ Current backend structure:
 - `sales_file`: required `.xlsx`, second worksheet.
 - `writeoffs_file`: required `.xlsx`, first worksheet.
 - `manager_instruction`: optional text, max 1000 Unicode characters.
+- `salary_day` and `holiday`: optional `true`/`false`; absent means unknown.
 
-Both input worksheets require `date`, `sku`, and `qty`; extra columns are ignored, and weekday is derived from date. Each file is limited to 25 MiB. On success, the response is a downloadable workbook named `Заказ на ДД.ММ.ГГГГ.xlsx`, currently with `Номенклатура` and `Количество` columns. It is **not** JSON. The frontend’s client-side file limit is currently 20 MiB.
+Both input worksheets require `date`, `sku`, and `qty`; extra columns are ignored, and weekday is derived from date. Each file is limited to 25 MiB. On success, the response is a downloadable workbook with `Номенклатура`, `Количество` and `Почему` columns. It is **not** JSON. The frontend’s client-side file limit is currently 20 MiB.
 
 Example:
 
@@ -96,7 +97,7 @@ curl -X POST http://localhost:8080/api/demand/baseline \
   --output order.xlsx
 ```
 
-The frontend calls the relative route `/api/demand/baseline`; Vite proxies it to `localhost:8080`, nginx proxies it to the backend in Compose.
+The frontend calls the relative route `/api/demand/baseline`; Vite proxies it to `localhost:8080`. In Compose, the backend uses host networking for VPN/TUN egress, and nginx proxies to `host.docker.internal:8080` using the host-gateway mapping.
 
 ### Current pipeline behavior
 
@@ -105,9 +106,9 @@ The frontend calls the relative route `/api/demand/baseline`; Vite proxies it to
 - `model: WeekdayAverageModel{}` — same-weekday sales average strictly before target date.
 - `stages: []EnrichmentStage{WriteoffHistoryStage{}}` — attaches same-weekday writeoff baseline and observation count; half the baseline is added to order quantity.
 - `automaticProvider: NewOpenMeteoContextProvider(...)` — fetches city-level weather; defaults to Владивосток if `WEATHER_LOCATION` is blank. If weather lookup is unavailable or target is beyond the available forecast range, the pipeline continues with unavailable/out-of-range context.
-- `factorEvaluator: StubFactorEvaluator{}` — makes placeholder proposals for weekend, available weather, and manager note. No LLM is called and multipliers are not applied.
+- `factorEvaluator: GeminiFactorEvaluator` — calls Gemini using `GEMINI_API_KEY` and optional `GEMINI_MODEL`; returns bounded per-factor coefficients for available context. On error, pipeline falls back to factor multiplier 1.
 
-`Pipeline.Run` validates model/date, gets sales forecasts, creates `Item`s, applies enrichment stages, fetches automatic context and factor assessment, then calculates `ceil(max(0, sales baseline + writeoff baseline / 2))`. GLM is not used. No stock position is considered.
+`Pipeline.Run` validates model/date, gets sales forecasts, creates `Item`s, applies enrichment stages, fetches automatic context and a Gemini factor assessment, then calculates `ceil(max(0, (sales baseline + writeoff baseline / 2) * composed factor multiplier))`. Individual factors are clamped to 0.8–1.2 and their product to 0.5–1.5. The workbook exports product, final quantity, and reason; no separate multiplier column is included. On LLM failure, multiplier 1 is used. GLM is not used. No stock position is considered.
 
 ## Requirements remembered from the user
 

@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// WriteOrderWorkbook creates a simple XLSX order sheet with the two import columns
-// used by the current prototype: product name and whole-unit order quantity.
+// WriteOrderWorkbook creates an order sheet with the proposed quantity and the
+// composed factor coefficient/reason used to calculate it.
 func WriteOrderWorkbook(output io.Writer, items []Item) error {
 	sheet, err := orderSheetXML(items)
 	if err != nil {
@@ -55,6 +55,9 @@ func orderSheetXML(items []Item) (string, error) {
 	if err := writeInlineCell(&sheet, "B1", "Количество"); err != nil {
 		return "", err
 	}
+	if err := writeInlineCell(&sheet, "C1", "Почему"); err != nil {
+		return "", err
+	}
 	sheet.WriteString(`</row>`)
 
 	rowNumber := 2
@@ -67,6 +70,9 @@ func orderSheetXML(items []Item) (string, error) {
 			return "", err
 		}
 		fmt.Fprintf(&sheet, `<c r="B%d"><v>%d</v></c>`, rowNumber, item.Quantity)
+		if err := writeInlineCell(&sheet, fmt.Sprintf("C%d", rowNumber), item.FactorReason); err != nil {
+			return "", err
+		}
 		sheet.WriteString(`</row>`)
 		rowNumber++
 	}

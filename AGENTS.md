@@ -13,11 +13,11 @@ Keep the prototype small and easy to replace as partner data and requirements be
 - `backend/routers/demand.go` — HTTP validation, multipart upload handling, pipeline invocation, and downloadable XLSX response.
 - `backend/demand/xlsx.go` — reads `date`, `sku`, and `qty` from an XLSX worksheet; derives weekday from `date`, never from `DOW`.
 - `backend/demand/pipeline.go` — interchangeable model and enrichment stages. Current quantity is sales baseline plus half the writeoff baseline.
-- `backend/demand/factors.go` — automatic date/weather context and manager-factor contracts. Weather currently comes from Open-Meteo; factor evaluation is a stub. GLM is not used to calculate current quantity.
+- `backend/demand/factors.go` and `backend/demand/gemini.go` — date/weather context and replaceable factor-evaluator contract; Gemini currently returns bounded multipliers.
 - `backend/demand/export.go` — writes the resulting order workbook.
 - `backend/prodazhi_synthetic_3_mesyaca.xlsx` and `backend/spisaniya_synthetic_3_mesyaca.xlsx` — synthetic example workbooks.
-- `nginx/default.conf` — public gateway: `/api/` goes to backend; other routes go to frontend.
-- `docker-compose.yml` — nginx, frontend, and backend only. Public gateway defaults to port `8081`; local Go API uses port `8080`.
+- `nginx/default.conf` — public gateway: `/api/` goes to backend via `host.docker.internal:8080`; other routes go to frontend.
+- `docker-compose.yml` — nginx and frontend use the Compose bridge; backend uses Linux host networking so its egress follows host VPN/TUN routing. Public gateway defaults to port `8081`; backend listens on host port `8080`.
 - `migrations/` — reserved for possible future database work; database is not part of the current application.
 
 ## Current API contract
@@ -28,22 +28,23 @@ Keep the prototype small and easy to replace as partner data and requirements be
 - `sales_file`: required `.xlsx`; read from the second worksheet (`sheet2.xml`).
 - `writeoffs_file`: required `.xlsx`; read from the first worksheet (`sheet1.xml`).
 - `manager_instruction`: optional text, maximum 1000 Unicode characters.
+- `salary_day` and `holiday`: optional `true`/`false`; absent means unknown.
 
-Both workbooks currently require columns `date`, `sku`, and `qty`. Additional columns are ignored. Each uploaded workbook is limited to 25 MiB; the request body has a combined limit. Success is a downloadable XLSX attachment with `Номенклатура` and `Количество` columns, not a JSON response. Rows with zero or negative quantities are omitted from the export.
+Both workbooks currently require columns `date`, `sku`, and `qty`. Additional columns are ignored. Each uploaded workbook is limited to 25 MiB; the request body has a combined limit. Success is a downloadable XLSX attachment with `Номенклатура`, `Количество` and `Почему` columns, not a JSON response. Rows with zero or negative quantities are omitted from the export. `GEMINI_API_KEY` is optional for local fallback; `GEMINI_MODEL` selects the Gemini model.
 
 ## Calculation behavior and limits
 
 1. `WeekdayAverageModel` averages each SKU’s recorded sales strictly before `target_date` that have the same weekday as the target. It returns a fractional baseline and observation count.
 2. `WriteoffHistoryStage` calculates same-weekday writeoff history. Half the average writeoff is added to the sales baseline.
 3. `NewBaselinePipeline` builds date context and requests weather for the configured location. `WEATHER_LOCATION` defaults to Владивосток. Weather is city-level, not store-level; unavailable/out-of-range weather should not make the baseline fail.
-4. `StubFactorEvaluator` records placeholder factor proposals for weekend, available weather, and manager notes. It does not call an LLM and does not apply multipliers.
-5. Quantity is `ceil(max(0, sales baseline + writeoff baseline / 2))`.
+4. `GeminiFactorEvaluator` receives available weather, weekend status, optional salary/holiday flags, and manager notes. Its multipliers are clamped and composed; if the API is unavailable, the pipeline uses multiplier 1.
+5. Quantity is `ceil(max(0, (sales baseline + writeoff baseline / 2) * composed factor multiplier))`. The workbook includes the composed multiplier and explanation.
 
-Inventory on hand, inbound stock, shelf life, stockouts/lost sales, holidays, payroll calendars, promotions, and local events are not yet used to calculate order quantities. Treat the current result as a simple sales/writeoff recommendation, not an inventory-aware final order. Keep quantity rules deterministic and auditable; an LLM may later produce a human-readable explanation from structured calculation inputs, but must not invent quantities or factors.
+Inventory on hand, inbound stock, shelf life, stockouts/lost sales, promotions, and local events are not yet used to calculate order quantities. Holiday and payroll flags are manager supplied; treat coefficients as a bounded MVP heuristic, not inventory-aware final order policy. Keep quantity arithmetic deterministic and auditable; the LLM may only return bounded factors and reasons.
 
 ## Running locally
 
-The checked-in `.env.example` contains only the optional `HTTP_PORT` for Compose. Backend has no database dependency.
+The checked-in `.env.example` contains safe local defaults for Compose, including the optional Gemini model and empty `GEMINI_API_KEY`. Backend has no database dependency.
 
 ```sh
 cd backend && go run .
