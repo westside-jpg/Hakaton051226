@@ -19,20 +19,28 @@ button { cursor: pointer; }
   padding: 28px 50px 40px;
 }
 
+.page-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
 .page-header h1 {
   margin: 5px 0 0;
-  font-size: 34px;
+  font-size: clamp(22px, 2.4vw, 34px);
   line-height: 1.15;
   font-weight: 400;
 }
 
 .company-logo {
   display: block;
-  width: 360px;
-  height: 94px;
-  margin-left: 50px;
+  width: min(360px, calc(100vw - 40px));
+  height: auto;
+  aspect-ratio: 1226 / 378;
+  margin: 0 auto;
   object-fit: contain;
-  object-position: left center;
+  object-position: center;
 }
 
 .order-form {
@@ -50,7 +58,8 @@ button { cursor: pointer; }
 
 .date-input {
   display: block;
-  width: min(680px, 100%);
+  width: min(400px, 38%);
+  min-width: 280px;
   height: 81px;
   margin-top: 7px;
   border: 3px solid #111;
@@ -184,11 +193,11 @@ button { cursor: pointer; }
 
 @media (max-width: 700px) {
   .page { padding: 20px 20px 32px; }
-  .company-logo { width: 250px; height: 76px; margin-left: 10px; }
+  .company-logo { width: min(300px, calc(100vw - 40px)); }
   .page-header h1 { margin-top: 4px; font-size: 24px; }
   .order-form { margin-top: 38px; }
   .date-label, .context-label { font-size: 23px; }
-  .date-input { height: 60px; border-width: 2px; border-radius: 14px; font-size: 18px; }
+  .date-input { width: 100%; min-width: 0; height: 60px; border-width: 2px; border-radius: 14px; font-size: 18px; }
   .upload-grid { grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 28px; }
   .upload-box { height: 300px; border-width: 3px; border-radius: 22px; }
   .upload-action { gap: 18px; padding: 14px; font-size: clamp(14px, 3.6vw, 22px); }
@@ -211,7 +220,7 @@ button { cursor: pointer; }
 
 @media (min-width: 701px) and (max-height: 1000px) {
   .page { padding: 14px 36px 16px; }
-  .company-logo { width: 285px; height: 74px; margin-left: 50px; }
+  .company-logo { width: min(300px, calc(100vw - 72px)); }
   .page-header h1 { margin-top: 2px; font-size: 28px; }
   .order-form { margin-top: 16px; }
   .date-label, .context-label { font-size: 24px; }

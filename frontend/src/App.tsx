@@ -106,6 +106,15 @@ function downloadResult(result: ResultFile) {
   URL.revokeObjectURL(url)
 }
 
+function PageHeader() {
+  return (
+    <header className="page-header">
+      <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
+      <h1>панель заказа продукции</h1>
+    </header>
+  )
+}
+
 export default function App() {
   const [orderDate, setOrderDate] = useState("")
   const [salesReport, setSalesReport] = useState<ReportFile>({ file: null, error: "" })
@@ -158,12 +167,7 @@ export default function App() {
   if (result) {
     return (
       <main className="page">
-        <header className="page-header">
-          <div className="flex flex-1 flex-col pl-[230px]">
-            <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
-            <h1 className="pl-[60px]">панель заказа продукции</h1>
-          </div>
-        </header>
+        <PageHeader />
 
         <section className="result-screen" aria-label="Файл заказа готов">
           <div className="excel-placeholder">
@@ -184,12 +188,7 @@ export default function App() {
 
   return (
     <main className="page">
-      <header className="page-header">
-        <div className="flex flex-1 flex-col pl-[230px]">
-          <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
-          <h1 className="pl-[60px]">панель заказа продукции</h1>
-        </div>
-      </header>
+      <PageHeader />
 
       <form className="order-form" onSubmit={(event) => {
         event.preventDefault()
