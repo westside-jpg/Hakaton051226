@@ -159,9 +159,9 @@ export default function App() {
     return (
       <main className="page">
         <header className="page-header">
-          <div className="flex flex-1">
+          <div className="flex flex-1 flex-col pl-[230px]">
             <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
-            <h1>панель заказа продукции</h1>
+            <h1 className="pl-[60px]">панель заказа продукции</h1>
           </div>
         </header>
 
@@ -185,8 +185,10 @@ export default function App() {
   return (
     <main className="page">
       <header className="page-header">
-        <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
-        <h1>панель заказа продукции</h1>
+        <div className="flex flex-1 flex-col pl-[230px]">
+          <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
+          <h1 className="pl-[60px]">панель заказа продукции</h1>
+        </div>
       </header>
 
       <form className="order-form" onSubmit={(event) => {
