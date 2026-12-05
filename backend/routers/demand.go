@@ -1,7 +1,10 @@
 package routers
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -11,81 +14,137 @@ import (
 	"hackathon/backend/demand"
 )
 
-const maxSalesWorkbookSize = 25 << 20 // 25 MiB
+const (
+	maxWorkbookSize = 25 << 20
+	maxRequestSize  = 2*maxWorkbookSize + 1<<20
+	maxInstruction  = 1000
+)
 
-// BaselineRequest contains the inputs for the current baseline stage.
-// Future known factors can be added here without changing the route contract.
-type BaselineRequest struct {
-	TargetDate time.Time
-	Sales      []demand.Sale
+// RegisterDemandRoutes wires the multipart API to the demand pipeline.
+// Keep HTTP validation here; workbook parsing, forecasting and export live in demand.
+func RegisterDemandRoutes(router *gin.Engine) {
+	router.POST("/api/demand/baseline", handleBaselineRequest)
 }
 
-// BaselineItem is the current compact output; later pipeline stages can enrich it.
-type BaselineItem struct {
-	Position string  `json:"position"`
-	Quantity float64 `json:"quantity"`
-	Reason   string  `json:"reason"`
+func handleBaselineRequest(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestSize)
+
+	targetDate, err := parseTargetDate(c.PostForm("target_date"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	managerInstruction := strings.TrimSpace(c.PostForm("manager_instruction"))
+	if len([]rune(managerInstruction)) > maxInstruction {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "manager_instruction must be 1000 characters or fewer"})
+		return
+	}
+
+	sales, err := readUploadedWorkbook(c, "sales_file", "xl/worksheets/sheet2.xml")
+	if err != nil {
+		writeUploadError(c, "sales_file", err)
+		return
+	}
+	writeoffs, err := readUploadedWorkbook(c, "writeoffs_file", "xl/worksheets/sheet1.xml")
+	if err != nil {
+		writeUploadError(c, "writeoffs_file", err)
+		return
+	}
+
+	request := demand.Request{
+		TargetDate:         targetDate,
+		Sales:              sales,
+		Writeoffs:          writeoffs,
+		ManagerInstruction: managerInstruction, // Accepted for the later subjective-factor stage.
+	}
+	items, err := demand.NewBaselinePipeline().Run(request)
+	if err != nil {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "could not calculate order baseline"})
+		return
+	}
+
+	var workbook bytes.Buffer
+	if err := demand.WriteOrderWorkbook(&workbook, items); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create order workbook"})
+		return
+	}
+
+	filename := fmt.Sprintf("Заказ на %s.xlsx", targetDate.Format("02.01.2006"))
+	c.Header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", workbook.Bytes())
 }
 
-func RegisterDemandRoutes(r *gin.Engine) {
-	r.POST("/api/demand/baseline", func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSalesWorkbookSize)
-		dateText := strings.TrimSpace(c.PostForm("target_date"))
-		if dateText == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target_date is required (YYYY-MM-DD)"})
-			return
-		}
-		targetDate, err := time.Parse("2006-01-02", dateText)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "target_date must use YYYY-MM-DD format"})
-			return
-		}
-		header, err := c.FormFile("file")
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file is required"})
-			return
-		}
-		if !strings.EqualFold(filepath.Ext(header.Filename), ".xlsx") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "file must be an .xlsx workbook"})
-			return
-		}
-		if header.Size > maxSalesWorkbookSize {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "workbook exceeds 25 MiB"})
-			return
-		}
-		file, err := header.Open()
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "could not read workbook"})
-			return
-		}
-		defer file.Close()
-		readerAt, ok := file.(interface {
-			ReadAt([]byte, int64) (int, error)
-		})
-		if !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "uploaded workbook cannot be read"})
-			return
-		}
-		sales, err := demand.ReadSecondSheetFromReader(readerAt, header.Size)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid sales workbook: " + safeWorkbookError(err)})
-			return
-		}
+func parseTargetDate(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, errors.New("target_date is required (YYYY-MM-DD)")
+	}
+	date, err := time.Parse("2006-01-02", value)
+	if err != nil {
+		return time.Time{}, errors.New("target_date must use YYYY-MM-DD format")
+	}
+	return date, nil
+}
 
-		request := BaselineRequest{TargetDate: targetDate, Sales: sales}
-		baselines := demand.CalculateBaseline(request.Sales, request.TargetDate, 0)
-		items := make([]BaselineItem, 0, len(baselines))
-		for _, baseline := range baselines {
-			items = append(items, BaselineItem{Position: baseline.SKU, Quantity: baseline.Quantity, Reason: ""})
-		}
-		c.JSON(http.StatusOK, gin.H{"items": items})
+func readUploadedWorkbook(c *gin.Context, field, worksheet string) ([]demand.Sale, error) {
+	header, err := c.FormFile(field)
+	if err != nil {
+		return nil, fmt.Errorf("%s is required", field)
+	}
+	if !strings.EqualFold(filepath.Ext(header.Filename), ".xlsx") {
+		return nil, fmt.Errorf("%s must be an .xlsx workbook", field)
+	}
+	if header.Size > maxWorkbookSize {
+		return nil, fmt.Errorf("%s exceeds 25 MiB", field)
+	}
+
+	file, err := header.Open()
+	if err != nil {
+		return nil, fmt.Errorf("could not read %s", field)
+	}
+	defer file.Close()
+
+	readerAt, ok := file.(interface {
+		ReadAt([]byte, int64) (int, error)
 	})
+	if !ok {
+		return nil, fmt.Errorf("%s cannot be read as an xlsx workbook", field)
+	}
+
+	var records []demand.Sale
+	if worksheet == "xl/worksheets/sheet1.xml" {
+		records, err = demand.ReadFirstSheetFromReader(readerAt, header.Size)
+	} else {
+		records, err = demand.ReadSecondSheetFromReader(readerAt, header.Size)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %s", field, safeWorkbookError(err))
+	}
+	if len(records) == 0 {
+		return nil, fmt.Errorf("%s has no dated product rows", field)
+	}
+	return records, nil
+}
+
+func writeUploadError(c *gin.Context, field string, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "uploaded workbooks exceed the request size limit"})
+		return
+	}
+	status := http.StatusBadRequest
+	if strings.Contains(err.Error(), "exceeds 25 MiB") {
+		status = http.StatusRequestEntityTooLarge
+	}
+	c.JSON(status, gin.H{"error": err.Error(), "field": field})
 }
 
 func safeWorkbookError(err error) string {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return "request exceeds 25 MiB"
+		return "request exceeds upload limit"
 	}
 	return err.Error()
 }

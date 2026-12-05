@@ -8,8 +8,8 @@ type ResultFile = { blob: Blob; name: string }
 
 function validateFile(file: File | undefined): ReportFile {
   if (!file) return { file: null, error: "" }
-  if (!/\.(xlsx|xls)$/i.test(file.name)) {
-    return { file: null, error: "Загрузите файл Excel в формате .xlsx или .xls." }
+  if (!/\.xlsx$/i.test(file.name)) {
+    return { file: null, error: "Загрузите файл Excel в формате .xlsx." }
   }
   if (file.size === 0) return { file: null, error: "Этот файл пустой." }
   if (file.size > MAX_FILE_SIZE) return { file: null, error: "Размер файла не должен превышать 20 МБ." }
@@ -51,7 +51,7 @@ function UploadBox({
       <input
         ref={inputRef}
         type="file"
-        accept=".xlsx,.xls"
+        accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         className="visually-hidden"
         onChange={(event) => chooseFile(event.target.files?.[0])}
       />
@@ -131,10 +131,10 @@ export default function App() {
     setLoading(true)
     try {
       const formData = new FormData()
-      formData.append("order_date", orderDate)
+      formData.append("target_date", orderDate)
       formData.append("sales_file", salesReport.file)
       formData.append("writeoffs_file", writeoffReport.file)
-      if (context.trim()) formData.append("context", context.trim())
+      if (context.trim()) formData.append("manager_instruction", context.trim())
 
       const response = await fetch(API_URL, { method: "POST", body: formData })
       if (!response.ok) {

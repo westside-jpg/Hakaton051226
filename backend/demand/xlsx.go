@@ -16,6 +16,7 @@ import (
 )
 
 const sheetPath = "xl/worksheets/sheet2.xml"
+const firstSheetPath = "xl/worksheets/sheet1.xml"
 
 // Sale is one SKU/day observation from the workbook.
 type Sale struct {
@@ -68,19 +69,28 @@ func ReadSecondSheet(path string) ([]Sale, error) {
 // ReadSecondSheetFromReader parses the second worksheet from an xlsx zip stream.
 // It supports multipart uploads without first writing the workbook to disk.
 func ReadSecondSheetFromReader(reader io.ReaderAt, size int64) ([]Sale, error) {
+	return readSheetFromReader(reader, size, sheetPath)
+}
+
+// ReadFirstSheetFromReader parses date, sku and qty columns from the first worksheet.
+func ReadFirstSheetFromReader(reader io.ReaderAt, size int64) ([]Sale, error) {
+	return readSheetFromReader(reader, size, firstSheetPath)
+}
+
+func readSheetFromReader(reader io.ReaderAt, size int64, path string) ([]Sale, error) {
 	z, err := zip.NewReader(reader, size)
 	if err != nil {
 		return nil, err
 	}
 	var f *zip.File
 	for _, candidate := range z.File {
-		if candidate.Name == sheetPath {
+		if candidate.Name == path {
 			f = candidate
 			break
 		}
 	}
 	if f == nil {
-		return nil, fmt.Errorf("second worksheet not found")
+		return nil, fmt.Errorf("worksheet %s not found", path)
 	}
 	r, err := f.Open()
 	if err != nil {
