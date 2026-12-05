@@ -1,89 +1,230 @@
-import { useEffect, useState } from "react"
-import { Toaster, toast } from "sonner"
-import ItemCard from "./components/ItemCard"
-import { declinationWord } from "./utils/declination"
-import type { Item } from "./types"
+import { useRef, useState } from "react"
 
-// Пример страницы. Показывает путь фронт -> бэк -> база, потом заменить на свой интерфейс
-export default function App() {
-    const [items, setItems] = useState<Item[]>([])
-    const [title, setTitle] = useState("")
+const MAX_FILE_SIZE = 20 * 1024 * 1024
+const API_URL = import.meta.env.VITE_RECOMMENDATION_API_URL || "/api/demand/baseline"
 
-    const GetItems = async () => {
-        try {
-            const response = await fetch("/api/get-items")
-            const data = await response.json()
+type ReportFile = { file: File | null; error: string }
+type ResultFile = { blob: Blob; name: string }
 
-            if (response.ok) {
-                setItems(data["items"] || [])
-            } else {
-                toast.error(data["error"])
-            }
-        } catch (err) {
-            console.log("Ошибка сервера: ", err)
-            toast.error("Ошибка сервера")
-        }
-    }
+function validateFile(file: File | undefined): ReportFile {
+  if (!file) return { file: null, error: "" }
+  if (!/\.(xlsx|xls)$/i.test(file.name)) {
+    return { file: null, error: "Загрузите файл Excel в формате .xlsx или .xls." }
+  }
+  if (file.size === 0) return { file: null, error: "Этот файл пустой." }
+  if (file.size > MAX_FILE_SIZE) return { file: null, error: "Размер файла не должен превышать 20 МБ." }
+  return { file, error: "" }
+}
 
-    const AddItem = async () => {
-        if (title.trim() === "") return
+function UploadBox({
+  title,
+  report,
+  onChange,
+}: {
+  title: string
+  report: ReportFile
+  onChange: (report: ReportFile) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [isDragging, setIsDragging] = useState(false)
 
-        try {
-            const response = await fetch("/api/add-item", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ title: title }),
-                credentials: "include"
-            })
-            const data = await response.json()
+  function chooseFile(file?: File) {
+    onChange(validateFile(file))
+  }
 
-            if (response.ok) {
-                setTitle("")
-                GetItems()
-            } else {
-                toast.error(data["error"])
-            }
-        } catch (err) {
-            console.log("Ошибка сервера: ", err)
-            toast.error("Ошибка сервера")
-        }
-    }
+  function handleDrop(event: React.DragEvent<HTMLDivElement>) {
+    event.preventDefault()
+    setIsDragging(false)
+    chooseFile(event.dataTransfer.files[0])
+  }
 
-    useEffect(() => {
-        GetItems()
-    }, [])
+  return (
+    <div
+      className={`upload-box ${isDragging ? "is-dragging" : ""} ${report.error ? "has-error" : ""}`}
+      onDragOver={(event) => {
+        event.preventDefault()
+        setIsDragging(true)
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={handleDrop}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".xlsx,.xls"
+        className="visually-hidden"
+        onChange={(event) => chooseFile(event.target.files?.[0])}
+      />
 
-    return (
-        <div className="mx-auto max-w-xl p-6">
-            <Toaster position="top-center" />
-
-            <p className="font-extrabold text-[48px] leading-none mb-2">Каркас работает</p>
-            <p className="text-[#727171] mb-6">
-                {items.length} {declinationWord(items.length, "запись", "записи", "записей")} в базе
-            </p>
-
-            <div className="flex flex-row gap-3 mb-6">
-                <input
-                    className="flex-1 border-2 border-[#A2A2A2] rounded-full px-6 py-3 text-lg"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && AddItem()}
-                    placeholder="Что-нибудь записать в базу"
-                />
-                <button
-                    className="bg-black text-white rounded-full px-8 py-3 text-lg
-                        transition-all duration-200 active:scale-95 cursor-pointer"
-                    onClick={AddItem}
-                >
-                    Добавить
-                </button>
-            </div>
-
-            <div className="flex flex-col gap-3">
-                {items.map((item) => (
-                    <ItemCard key={item.id} item={item} />
-                ))}
-            </div>
+      {report.file ? (
+        <div className="selected-file">
+          <div className="selected-file-name">{report.file.name}</div>
+          <div className="selected-file-meta">
+            {(report.file.size / 1024 / 1024).toFixed(2)} МБ
+            <button
+              type="button"
+              onClick={() => {
+                chooseFile(undefined)
+                if (inputRef.current) inputRef.current.value = ""
+              }}
+            >
+              Удалить
+            </button>
+          </div>
         </div>
+      ) : (
+        <button
+          className="upload-action"
+          type="button"
+          onClick={() => inputRef.current?.click()}
+        >
+          <img className="download-icon" src="/images/download.svg" alt="" />
+          <span>Перетащите файл(-ы)</span>
+          <span>отчёта по <strong>{title}</strong></span>
+        </button>
+      )}
+
+      {report.error && <p className="upload-error">{report.error}</p>}
+    </div>
+  )
+}
+
+function getLocalDate() {
+  const date = new Date()
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, "0")
+  const day = String(date.getDate()).padStart(2, "0")
+  return `${year}-${month}-${day}`
+}
+
+function downloadResult(result: ResultFile) {
+  const url = URL.createObjectURL(result.blob)
+  const link = document.createElement("a")
+  link.href = url
+  link.download = result.name
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+export default function App() {
+  const [orderDate, setOrderDate] = useState("")
+  const [salesReport, setSalesReport] = useState<ReportFile>({ file: null, error: "" })
+  const [writeoffReport, setWriteoffReport] = useState<ReportFile>({ file: null, error: "" })
+  const [context, setContext] = useState("")
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState("")
+  const [result, setResult] = useState<ResultFile | null>(null)
+
+  const canContinue = Boolean(
+    orderDate && orderDate >= getLocalDate() &&
+    salesReport.file && writeoffReport.file && !loading,
+  )
+
+  async function createRecommendation() {
+    setError("")
+
+    if (!orderDate) return setError("Укажите дату заказа.")
+    if (orderDate < getLocalDate()) return setError("Дата заказа не может быть в прошлом.")
+    if (!salesReport.file) return setError(salesReport.error || "Загрузите отчёт по продажам.")
+    if (!writeoffReport.file) return setError(writeoffReport.error || "Загрузите отчёт по списаниям.")
+
+    setLoading(true)
+    try {
+      const formData = new FormData()
+      formData.append("order_date", orderDate)
+      formData.append("sales_file", salesReport.file)
+      formData.append("writeoffs_file", writeoffReport.file)
+      if (context.trim()) formData.append("context", context.trim())
+
+      const response = await fetch(API_URL, { method: "POST", body: formData })
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.error || "Не удалось подготовить файл. Попробуйте ещё раз.")
+      }
+
+      const blob = await response.blob()
+      if (!blob.size) throw new Error("Сервис вернул пустой файл. Проверьте отчёты.")
+
+      const formattedDate = orderDate.split("-").reverse().join(".")
+      const name = `Заказ на ${formattedDate}.xlsx`
+      setResult({ blob, name })
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Ошибка соединения. Повторите попытку.")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  if (result) {
+    return (
+      <main className="page">
+        <header className="page-header">
+          <div className="flex flex-1">
+            <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
+            <h1>панель заказа продукции</h1>
+          </div>
+        </header>
+
+        <section className="result-screen" aria-label="Файл заказа готов">
+          <div className="excel-placeholder">
+            <img src="/images/excel.png" alt="Excel" />
+          </div>
+          <p className="result-filename">{result.name}</p>
+          <button
+            className="primary-button result-button"
+            onClick={() => downloadResult(result)}
+          >
+            Скачать файл
+          </button>
+          <button className="back-button" onClick={() => setResult(null)}>Вернуться к загрузке</button>
+        </section>
+      </main>
     )
+  }
+
+  return (
+    <main className="page">
+      <header className="page-header">
+        <img className="company-logo" src="/images/logo.svg" alt="Вжух и Суши" />
+        <h1>панель заказа продукции</h1>
+      </header>
+
+      <form className="order-form" onSubmit={(event) => {
+        event.preventDefault()
+        void createRecommendation()
+      }}>
+        <label className="date-label" htmlFor="order-date">Напишите дату для заказа</label>
+        <input
+          id="order-date"
+          className="date-input"
+          type="date"
+          min={getLocalDate()}
+          value={orderDate}
+          onChange={(event) => setOrderDate(event.target.value)}
+          required
+        />
+
+        <div className="upload-grid">
+          <UploadBox title="продажам" report={salesReport} onChange={setSalesReport} />
+          <UploadBox title="списанию" report={writeoffReport} onChange={setWriteoffReport} />
+        </div>
+
+        <label className="context-label" htmlFor="context">Дополнительная информация для заказа</label>
+        <textarea
+          id="context"
+          className="context-input"
+          placeholder="Начните вводить дополнительную информацию..."
+          value={context}
+          maxLength={500}
+          onChange={(event) => setContext(event.target.value)}
+        />
+
+        {error && <p className="form-error" role="alert">{error}</p>}
+
+        <button className="primary-button continue-button" type="submit" disabled={!canContinue}>
+          {loading ? "Подождите..." : "Продолжить"}
+        </button>
+      </form>
+    </main>
+  )
 }
