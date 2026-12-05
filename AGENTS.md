@@ -1,25 +1,51 @@
 # Agent guide
 
-## Project state
+## Project purpose and current state
 
-This repository is a hackathon starter, not a finished product. The current React UI and Go API are placeholders. Keep changes small and easy to replace when the real product requirements arrive. Do not treat the sample `items` routes, data model, or response shapes as a stable product contract.
+This is a hackathon prototype for “Вжух и Суши”: recommend how much each store should order from the internal production shop for a selected date. A manager reviews the recommendation. The longer-term goal is to reduce waste without losing sales, with a possible 1C-compatible order export.
+
+Keep the prototype small and easy to replace as partner data and requirements become clearer. The current model is a weekday sales average, not a trained GLM or a finished ordering policy. Do not describe its output as a final order quantity based on inventory.
 
 ## Architecture and entry points
 
-- `frontend/` — React 19, TypeScript, Vite, Tailwind CSS. Main UI is in `frontend/src`; API calls use relative `/api/...` paths.
-- `backend/` — Go/Gin API. Entry point `backend/main.go`; configuration in `backend/config`; routes in `backend/routers`; PostgreSQL/Redis setup in `backend/database`; sample seed code in `backend/seed`.
-- `nginx/default.conf` — public gateway. It sends `/api/` to the backend and other requests to the frontend service.
-- `frontend/nginx.conf` — serves built SPA files with fallback to `index.html`.
-- `docker-compose.yml` — app services plus PostgreSQL and Redis. Internal service addresses use Compose DNS (`postgres:5432`, `redis:6379`). Host ports default to gateway `8081`, PostgreSQL `5433`, Redis `6379`.
-- `migrations/` — SQL migration area, currently intentionally empty because the real schema is not defined yet. See `migrations/README.md`.
+- `frontend/` — React 19, TypeScript, Vite, Tailwind CSS. Its UI uploads sales and writeoff workbooks and calls relative `/api/demand/baseline`.
+- `backend/main.go` — starts Gin and registers the demand route. The backend intentionally has no PostgreSQL, Redis, seed-data, or demo-items setup.
+- `backend/routers/demand.go` — HTTP validation, multipart upload handling, pipeline invocation, and downloadable XLSX response.
+- `backend/demand/xlsx.go` — reads `date`, `sku`, and `qty` from an XLSX worksheet; derives weekday from `date`, never from `DOW`.
+- `backend/demand/pipeline.go` — interchangeable model and enrichment stages. Current model is `WeekdayAverageModel`; writeoffs are attached as a separate signal.
+- `backend/demand/factors.go` — automatic date/weather context and manager-factor contracts. Weather currently comes from Open-Meteo; factor evaluation is a stub. `GeneralLinearModelFunction` currently returns the baseline unchanged; it is not a fitted GLM.
+- `backend/demand/export.go` — writes the resulting order workbook.
+- `backend/prodazhi_synthetic_3_mesyaca.xlsx` and `backend/spisaniya_synthetic_3_mesyaca.xlsx` — synthetic example workbooks.
+- `nginx/default.conf` — public gateway: `/api/` goes to backend; other routes go to frontend.
+- `docker-compose.yml` — nginx, frontend, and backend only. Public gateway defaults to port `8081`; local Go API uses port `8080`.
+- `migrations/` — reserved for possible future database work; database is not part of the current application.
+
+## Current API contract
+
+`POST /api/demand/baseline` accepts `multipart/form-data`:
+
+- `target_date`: required `YYYY-MM-DD` order/forecast date.
+- `sales_file`: required `.xlsx`; read from the second worksheet (`sheet2.xml`).
+- `writeoffs_file`: required `.xlsx`; read from the first worksheet (`sheet1.xml`).
+- `manager_instruction`: optional text, maximum 1000 Unicode characters.
+
+Both workbooks currently require columns `date`, `sku`, and `qty`. Additional columns are ignored. Each uploaded workbook is limited to 25 MiB; the request body has a combined limit. Success is a downloadable XLSX attachment with `Номенклатура` and `Количество` columns, not a JSON response. Rows with zero or negative quantities are omitted from the export.
+
+## Calculation behavior and limits
+
+1. `WeekdayAverageModel` averages each SKU’s recorded sales strictly before `target_date` that have the same weekday as the target. It returns a fractional baseline and observation count.
+2. `WriteoffHistoryStage` calculates same-weekday writeoff history and stores it on the item separately. It does not currently change order quantity.
+3. `NewBaselinePipeline` builds date context and requests weather for the configured location. `WEATHER_LOCATION` defaults to Владивосток. Weather is city-level, not store-level; unavailable/out-of-range weather should not make the baseline fail.
+4. `StubFactorEvaluator` records placeholder factor proposals for weekend, available weather, and manager notes. It does not call an LLM and does not apply multipliers.
+5. `GeneralLinearModelFunction` currently returns the baseline unchanged. Quantity is then rounded up and clamped at zero.
+
+Inventory on hand, inbound stock, shelf life, stockouts/lost sales, holidays, payroll calendars, promotions, and local events are not yet used to calculate order quantities. Treat the current result as a sales baseline only. Keep the final stock/order policy deterministic and auditable; an LLM may later produce a human-readable explanation from structured calculation inputs, but must not invent quantities or factors.
 
 ## Running locally
 
-The checked-in `.env.example` is a development template, not a secret. Copy it to `.env` before starting the Go backend; `backend/config/config.go` loads the root `.env` when the working directory is `backend/`.
+The checked-in `.env.example` contains only the optional `HTTP_PORT` for Compose. Backend has no database dependency.
 
 ```sh
-cp .env.example .env
-docker compose up -d postgres redis
 cd backend && go run .
 ```
 
@@ -31,24 +57,14 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` to `http://localhost:8080`. Use Node.js 22+ and the Go version specified in `backend/go.mod`. For a fully containerized run use `docker compose up --build`; open `http://localhost:8081`.
-
-If PostgreSQL is installed natively rather than run through Compose, set `DATABASE_URL` in `.env` to the native host port (usually `5432`). Compose publishes PostgreSQL on host port `5433`, while backend containers connect to `postgres:5432`.
-
-## Database and migrations
-
-- The current backend creates its sample table during startup and runs sample seed data. `RESET_DB=true` drops that table. Keep `RESET_DB=false` unless a developer explicitly wants to reset disposable sample data.
-- Do not add a migration for the temporary `items` table unless explicitly requested. Do not use the test schema as the real application's migration baseline.
-- Migration files use `golang-migrate` paired SQL files: `<version>_<name>.up.sql` and `<version>_<name>.down.sql`. Do not edit a migration after it has been shared or applied; add a new version instead.
-- The Compose `migrate` service is under the `tools` profile and runs once on demand: `docker compose --profile tools run --rm migrate`. It requires at least one migration file; the directory is empty today, so this command is not useful until the real backend schema is defined.
-- When the real backend replaces the stub, move schema DDL out of application startup and into the initial migration. Apply migrations before starting the new backend. Never enable `RESET_DB=true` in an environment using migration history.
+Open `http://localhost:5173`. Vite proxies `/api` to `http://localhost:8080`. For the containerized app use `docker compose up --build` and open `http://localhost:8081`.
 
 ## Change guidelines
 
-- Preserve the separation between the frontend, Go API, and nginx gateway. Browser requests should stay on relative `/api/...` URLs so Vite and nginx can route them in their respective environments.
-- Keep backend-only names (`postgres`, `redis`) inside Compose. Local processes use `localhost` and the published host ports.
-- Both application images use multi-stage Dockerfiles. Keep build dependencies in builder stages and runtime contents minimal.
-- Add environment variable names and safe local defaults to `.env.example`; never put real credentials in tracked files. `.env.example` must remain trackable.
-- Keep generated files and dependencies out of commits. `node_modules/`, build output, `.env`, and TypeScript build state are ignored. `frontend/node_modules` was previously tracked and is being removed from the index; do not restore or re-add it.
-- The README is the user-facing setup guide. Update it when service ports, setup commands, or migration workflow change.
-- Do not run destructive database commands or set `RESET_DB=true` unless explicitly required. Do not add or run tests unless the user asks for testing; report build or runtime checks separately.
+- Keep browser API calls relative (`/api/...`) so Vite and nginx continue to route them.
+- Preserve separation between HTTP validation, XLSX parsing/export, and the demand pipeline. Add a model or factor stage through the existing interfaces where practical.
+- Preserve point-in-time behavior for historical evaluation: only use factors that would have been known at order time, and sales/writeoffs after the target date must not leak into its forecast.
+- Keep output quantities and explanations traceable to baselines, factor values, inventory inputs, and explicit rules.
+- Keep `.env.example` trackable and free of secrets. Do not reintroduce PostgreSQL/Redis initialization unless the user asks for persistence.
+- Do not add or run tests unless the user asks. The user has previously asked for Go tests around the XLSX baseline; tests live in `backend/demand/xlsx_test.go`. Report build/runtime checks separately from test results.
+- Update `README.md` when endpoint fields, workbook format, calculation behavior, or run commands change.
