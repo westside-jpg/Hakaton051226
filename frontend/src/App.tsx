@@ -120,19 +120,19 @@ export default function App() {
           required
         />
 
-        <label className="context-label" htmlFor="context">Дополнительная информация для заказа</label>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <label className="context-label">
+        <label className="context-section-title" htmlFor="context">Дополнительная информация для заказа</label>
+        <div className="factor-grid">
+          <label className="factor-field">
             День выплаты зарплаты
-            <select className="context-input" value={salaryDay} onChange={(event) => setSalaryDay(event.target.value)}>
+            <select className="factor-select" value={salaryDay} onChange={(event) => setSalaryDay(event.target.value)}>
               <option value="">Не знаю</option>
               <option value="true">Да</option>
               <option value="false">Нет</option>
             </select>
           </label>
-          <label className="context-label">
+          <label className="factor-field">
             Праздничный день
-            <select className="context-input" value={holiday} onChange={(event) => setHoliday(event.target.value)}>
+            <select className="factor-select" value={holiday} onChange={(event) => setHoliday(event.target.value)}>
               <option value="">Не знаю</option>
               <option value="true">Да</option>
               <option value="false">Нет</option>
