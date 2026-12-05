@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,10 +24,13 @@ const (
 // RegisterDemandRoutes wires the multipart API to the demand pipeline.
 // Keep HTTP validation here; workbook parsing, forecasting and export live in demand.
 func RegisterDemandRoutes(router *gin.Engine) {
-	router.POST("/api/demand/baseline", handleBaselineRequest)
+	pipeline := demand.NewBaselinePipeline(os.Getenv("WEATHER_LOCATION"))
+	router.POST("/api/demand/baseline", func(c *gin.Context) {
+		handleBaselineRequest(c, pipeline)
+	})
 }
 
-func handleBaselineRequest(c *gin.Context) {
+func handleBaselineRequest(c *gin.Context, pipeline demand.Pipeline) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxRequestSize)
 
 	targetDate, err := parseTargetDate(c.PostForm("target_date"))
@@ -58,7 +62,7 @@ func handleBaselineRequest(c *gin.Context) {
 		Writeoffs:          writeoffs,
 		ManagerInstruction: managerInstruction, // Accepted for the later subjective-factor stage.
 	}
-	items, err := demand.NewBaselinePipeline().Run(request)
+	items, err := pipeline.Run(request)
 	if err != nil {
 		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "could not calculate order baseline"})
 		return

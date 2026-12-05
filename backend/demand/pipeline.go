@@ -1,6 +1,7 @@
 package demand
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"time"
@@ -69,19 +70,23 @@ type Item struct {
 
 // Pipeline joins the forecast model with optional post-processing stages.
 type Pipeline struct {
-	model  DemandModel
-	stages []EnrichmentStage
+	model             DemandModel
+	stages            []EnrichmentStage
+	automaticProvider AutomaticContextProvider
+	factorEvaluator   FactorEvaluator
 }
 
-func NewBaselinePipeline() Pipeline {
+func NewBaselinePipeline(weatherLocation string) Pipeline {
 	return Pipeline{
-		model:  WeekdayAverageModel{},
-		stages: []EnrichmentStage{WriteoffHistoryStage{}},
+		model:             WeekdayAverageModel{},
+		stages:            []EnrichmentStage{WriteoffHistoryStage{}},
+		automaticProvider: NewOpenMeteoContextProvider(weatherLocation),
+		factorEvaluator:   StubFactorEvaluator{},
 	}
 }
 
 func NewPipeline(model DemandModel, stages ...EnrichmentStage) Pipeline {
-	return Pipeline{model: model, stages: stages}
+	return Pipeline{model: model, stages: stages, factorEvaluator: StubFactorEvaluator{}}
 }
 
 func (p Pipeline) Run(request Request) ([]Item, error) {
@@ -107,7 +112,6 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 		}
 		items = append(items, Item{
 			Position:          forecast.SKU,
-			Quantity:          int(math.Ceil(math.Max(0, forecast.Quantity))),
 			SalesBaseline:     forecast.Quantity,
 			SalesObservations: forecast.Observations,
 		})
@@ -117,6 +121,36 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 		if err := stage.Apply(request, items); err != nil {
 			return nil, fmt.Errorf("apply %T: %w", stage, err)
 		}
+	}
+
+	automaticContext := NewDateContext(request.TargetDate)
+	if p.automaticProvider != nil {
+		loadedContext, err := p.automaticProvider.ForDate(context.Background(), request.TargetDate)
+		if err != nil {
+			automaticContext.Weather.Status = ContextUnavailable
+			automaticContext.Weather.UnavailableReason = err.Error()
+		} else {
+			automaticContext = loadedContext
+		}
+	}
+	evaluator := p.factorEvaluator
+	if evaluator == nil {
+		evaluator = StubFactorEvaluator{}
+	}
+	factors := evaluator.Evaluate(FactorEvaluationInput{
+		AutomaticContext:   automaticContext,
+		ManagerInstruction: request.ManagerInstruction,
+	})
+	for i := range items {
+		prediction, err := GeneralLinearModelFunction(GeneralLinearModelInput{
+			Baseline: items[i].SalesBaseline,
+			Factors:  factors,
+			Position: items[i].Position,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("calculate order quantity for %q: %w", items[i].Position, err)
+		}
+		items[i].Quantity = int(math.Ceil(math.Max(0, prediction)))
 	}
 	return items, nil
 }
