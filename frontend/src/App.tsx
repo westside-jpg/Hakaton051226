@@ -1,93 +1,8 @@
-import { useRef, useState } from "react"
+import { useState } from "react"
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024
 const API_URL = import.meta.env.VITE_RECOMMENDATION_API_URL || "/api/demand/baseline"
 
-type ReportFile = { file: File | null; error: string }
 type ResultFile = { blob: Blob; name: string }
-
-function validateFile(file: File | undefined): ReportFile {
-  if (!file) return { file: null, error: "" }
-  if (!/\.xlsx$/i.test(file.name)) {
-    return { file: null, error: "Загрузите файл Excel в формате .xlsx." }
-  }
-  if (file.size === 0) return { file: null, error: "Этот файл пустой." }
-  if (file.size > MAX_FILE_SIZE) return { file: null, error: "Размер файла не должен превышать 20 МБ." }
-  return { file, error: "" }
-}
-
-function UploadBox({
-  title,
-  report,
-  onChange,
-}: {
-  title: string
-  report: ReportFile
-  onChange: (report: ReportFile) => void
-}) {
-  const inputRef = useRef<HTMLInputElement>(null)
-  const [isDragging, setIsDragging] = useState(false)
-
-  function chooseFile(file?: File) {
-    onChange(validateFile(file))
-  }
-
-  function handleDrop(event: React.DragEvent<HTMLDivElement>) {
-    event.preventDefault()
-    setIsDragging(false)
-    chooseFile(event.dataTransfer.files[0])
-  }
-
-  return (
-    <div
-      className={`upload-box ${isDragging ? "is-dragging" : ""} ${report.error ? "has-error" : ""}`}
-      onDragOver={(event) => {
-        event.preventDefault()
-        setIsDragging(true)
-      }}
-      onDragLeave={() => setIsDragging(false)}
-      onDrop={handleDrop}
-    >
-      <input
-        ref={inputRef}
-        type="file"
-        accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        className="visually-hidden"
-        onChange={(event) => chooseFile(event.target.files?.[0])}
-      />
-
-      {report.file ? (
-        <div className="selected-file">
-          <div className="selected-file-name">{report.file.name}</div>
-          <div className="selected-file-meta">
-            {(report.file.size / 1024 / 1024).toFixed(2)} МБ
-            <button
-              type="button"
-              onClick={() => {
-                chooseFile(undefined)
-                if (inputRef.current) inputRef.current.value = ""
-              }}
-            >
-              Удалить
-            </button>
-          </div>
-        </div>
-      ) : (
-        <button
-          className="upload-action"
-          type="button"
-          onClick={() => inputRef.current?.click()}
-        >
-          <img className="download-icon" src="/images/download.svg" alt="" />
-          <span>Перетащите файл(-ы)</span>
-          <span>отчёта по <strong>{title}</strong></span>
-        </button>
-      )}
-
-      {report.error && <p className="upload-error">{report.error}</p>}
-    </div>
-  )
-}
 
 function getLocalDate() {
   const date = new Date()
@@ -117,8 +32,6 @@ function PageHeader() {
 
 export default function App() {
   const [orderDate, setOrderDate] = useState("")
-  const [salesReport, setSalesReport] = useState<ReportFile>({ file: null, error: "" })
-  const [writeoffReport, setWriteoffReport] = useState<ReportFile>({ file: null, error: "" })
   const [context, setContext] = useState("")
   const [salaryDay, setSalaryDay] = useState("")
   const [holiday, setHoliday] = useState("")
@@ -127,8 +40,7 @@ export default function App() {
   const [result, setResult] = useState<ResultFile | null>(null)
 
   const canContinue = Boolean(
-    orderDate && orderDate >= getLocalDate() &&
-    salesReport.file && writeoffReport.file && !loading,
+    orderDate && orderDate >= getLocalDate() && !loading,
   )
 
   async function createRecommendation() {
@@ -136,20 +48,19 @@ export default function App() {
 
     if (!orderDate) return setError("Укажите дату заказа.")
     if (orderDate < getLocalDate()) return setError("Дата заказа не может быть в прошлом.")
-    if (!salesReport.file) return setError(salesReport.error || "Загрузите отчёт по продажам.")
-    if (!writeoffReport.file) return setError(writeoffReport.error || "Загрузите отчёт по списаниям.")
 
     setLoading(true)
     try {
-      const formData = new FormData()
-      formData.append("target_date", orderDate)
-      formData.append("sales_file", salesReport.file)
-      formData.append("writeoffs_file", writeoffReport.file)
-      if (context.trim()) formData.append("manager_instruction", context.trim())
-      if (salaryDay) formData.append("salary_day", salaryDay)
-      if (holiday) formData.append("holiday", holiday)
-
-      const response = await fetch(API_URL, { method: "POST", body: formData })
+      const response = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          target_date: orderDate,
+          manager_instruction: context.trim(),
+          salary_day: salaryDay === "" ? null : salaryDay === "true",
+          holiday: holiday === "" ? null : holiday === "true",
+        }),
+      })
       if (!response.ok) {
         const body = await response.json().catch(() => null)
         throw new Error(body?.error || "Не удалось подготовить файл. Попробуйте ещё раз.")
@@ -208,11 +119,6 @@ export default function App() {
           onChange={(event) => setOrderDate(event.target.value)}
           required
         />
-
-        <div className="upload-grid">
-          <UploadBox title="продажам" report={salesReport} onChange={setSalesReport} />
-          <UploadBox title="списанию" report={writeoffReport} onChange={setWriteoffReport} />
-        </div>
 
         <label className="context-label" htmlFor="context">Дополнительная информация для заказа</label>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

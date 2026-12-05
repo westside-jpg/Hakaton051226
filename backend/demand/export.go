@@ -61,6 +61,7 @@ func orderSheetXML(items []Item) (string, error) {
 	sheet.WriteString(`</row>`)
 
 	rowNumber := 2
+	reasonWritten := false
 	for _, item := range items {
 		if item.Quantity <= 0 {
 			continue
@@ -70,8 +71,13 @@ func orderSheetXML(items []Item) (string, error) {
 			return "", err
 		}
 		fmt.Fprintf(&sheet, `<c r="B%d"><v>%d</v></c>`, rowNumber, item.Quantity)
-		if err := writeInlineCell(&sheet, fmt.Sprintf("C%d", rowNumber), item.FactorReason); err != nil {
-			return "", err
+		// The current factor assessment applies to the whole order, so show its
+		// explanation once instead of repeating it for every product.
+		if !reasonWritten && item.FactorReason != "" {
+			if err := writeInlineCell(&sheet, fmt.Sprintf("C%d", rowNumber), item.FactorReason); err != nil {
+				return "", err
+			}
+			reasonWritten = true
 		}
 		sheet.WriteString(`</row>`)
 		rowNumber++

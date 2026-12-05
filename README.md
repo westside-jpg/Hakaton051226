@@ -1,6 +1,6 @@
 # Автозаказ продукции из внутреннего цеха
 
-Хакатонный прототип для сети «Вжух и Суши». Менеджер выбирает дату, загружает отчёты по продажам и списаниям, получает файл заказа и проверяет предложенные количества. Долгосрочная цель — снизить списания, сохранив продажи, и подготовить формат, который можно будет связать с 1С.
+Хакатонный прототип для сети «Вжух и Суши». История продаж и списаний хранится в PostgreSQL. Менеджер выбирает дату, при необходимости указывает известные ей факторы и получает файл заказа для проверки.
 
 ## Текущее состояние расчёта
 
@@ -10,12 +10,14 @@
 
 ## Архитектура
 
-- `frontend/` — React 19, TypeScript, Vite, Tailwind CSS. Интерфейс загружает два файла и дату, затем скачивает сформированный Excel.
-- `backend/` — Go/Gin API; база данных и Redis сейчас не используются.
-- `backend/routers/demand.go` — маршрут, проверка полей, загрузка книг, вызов pipeline и отдача файла.
-- `backend/demand/` — чтение Excel, расчётный pipeline, контекст факторов и экспорт заказа.
+- `frontend/` — React 19, TypeScript, Vite, Tailwind CSS. Интерфейс отправляет дату и дополнительные поля менеджера, затем скачивает сформированный Excel.
+- `backend/` — Go/Gin API и PostgreSQL-репозиторий исторических продаж и списаний.
+- `backend/routers/demand.go` — проверка JSON-запроса, чтение истории из БД, вызов pipeline и отдача файла.
+- `backend/database/` — подключение к PostgreSQL и выборка данных строго до даты заказа.
+- `backend/demand/` — расчётный pipeline, контекст факторов и экспорт заказа.
+- `migrations/` — миграции схемы и демонстрационной истории за ноябрь и декабрь 2026 года.
 - `nginx/default.conf` — gateway проксирует `/api/` в backend и раздаёт frontend.
-- `docker-compose.yml` — запускает nginx, frontend и backend.
+- `docker-compose.yml` — запускает PostgreSQL, применяет миграции и запускает nginx, frontend и backend.
 
 ## Запуск
 
@@ -25,9 +27,9 @@
 docker compose up --build
 ```
 
-Откройте <http://localhost:8081>. Порт gateway можно переопределить через `HTTP_PORT` в `.env`.
+Откройте <http://localhost:8081>. Compose сначала поднимет PostgreSQL и применит миграции. Gateway и порт БД на хосте настраиваются через `HTTP_PORT` и `POSTGRES_PORT` в `.env`.
 
-В Compose backend использует сетевой стек Linux-хоста, чтобы исходящие запросы к Gemini шли по маршрутам хоста, включая VPN/TUN. Поэтому nginx обращается к API через `host.docker.internal:8080`; backend не обнаруживается в Compose по имени `backend`. Это Linux-конфигурация; порт backend `8080` слушается на хосте.
+В Compose nginx обращается к backend по имени сервиса `backend:8080` во внутренней сети Compose. Порт backend `8080` также опубликован на хост для локального Vite proxy. PostgreSQL доступен backend по `postgres:5432` внутри Compose; локальный `go run .` использует `localhost:5433` из `.env`.
 
 ### Локально
 
@@ -36,6 +38,8 @@ docker compose up --build
 В первом терминале:
 
 ```sh
+docker compose up -d postgres
+docker compose run --rm migrate
 cd backend
 go run .
 ```
@@ -54,27 +58,23 @@ Frontend откроется на <http://localhost:5173> и проксирует
 
 ### `POST /api/demand/baseline`
 
-Принимает `multipart/form-data`:
+Принимает JSON. Файлы Excel не загружаются: backend берёт историю из PostgreSQL и использует только записи раньше выбранной даты.
 
 | Поле | Обязательное | Описание |
 | --- | --- | --- |
 | `target_date` | Да | Дата заказа в формате `YYYY-MM-DD` |
-| `sales_file` | Да | Книга `.xlsx`; данные читаются со второго листа |
-| `writeoffs_file` | Да | Книга `.xlsx`; данные читаются с первого листа |
 | `manager_instruction` | Нет | Текст менеджера, максимум 1000 символов |
 | `salary_day` | Нет | `true`/`false`; если не передано, день зарплаты неизвестен |
 | `holiday` | Нет | `true`/`false`; если не передано, статус праздника неизвестен |
 
-В обеих книгах требуются столбцы `date`, `sku`, `qty`. Для продаж используется второй лист, для списаний — первый. Столбец `DOW` не используется; день недели определяется по `date`. Дополнительные столбцы игнорируются. Максимальный размер каждого файла — 25 MiB.
+Таблицы `demand_sales` и `demand_writeoffs` хранят поля исходных отчётов и отметку набора данных. День недели для расчёта определяется по дате, сохранённый столбец `dow` служит для сверки с источником.
 
 Пример вызова локального API:
 
 ```sh
 curl -X POST http://localhost:8080/api/demand/baseline \
-  -F 'target_date=2027-01-01' \
-  -F 'sales_file=@/path/to/sales.xlsx' \
-  -F 'writeoffs_file=@/path/to/writeoffs.xlsx' \
-  -F 'manager_instruction=Ожидается акция на роллы' \
+  -H 'Content-Type: application/json' \
+  -d '{"target_date":"2027-01-01","manager_instruction":"Ожидается акция на роллы"}' \
   --output order.xlsx
 ```
 
