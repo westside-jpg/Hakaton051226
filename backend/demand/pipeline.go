@@ -202,8 +202,12 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 		// contextual multipliers, which are composed and then applied to it.
 		items[i].FactorMultiplier = multiplier
 		items[i].FactorReason = factorReason
-		prediction := (items[i].SalesBaseline + items[i].WriteoffBaseline/2) * multiplier
+		base := items[i].SalesBaseline + items[i].WriteoffBaseline/2
+		prediction := base * multiplier
 		items[i].Quantity = int(math.Ceil(math.Max(0, prediction)))
+		log.Printf("quantity calculation for %s / %q: sales=%.2f, writeoffs=%.2f, base=%.2f, multiplier=%.2f, result=%.2f, quantity=%d",
+			request.TargetDate.Format("2006-01-02"), items[i].Position,
+			items[i].SalesBaseline, items[i].WriteoffBaseline, base, multiplier, prediction, items[i].Quantity)
 	}
 	return items, nil
 }
