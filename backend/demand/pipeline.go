@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// Request contains the uploaded facts and optional manager context. ManagerInstruction
-// is accepted for the next pipeline stage, but the current model does not use it.
+// Request contains historical data and optional manager-provided factors.
 type Request struct {
 	TargetDate         time.Time
 	Sales              []Sale
@@ -82,6 +81,7 @@ type Pipeline struct {
 	stages            []EnrichmentStage
 	automaticProvider AutomaticContextProvider
 	factorEvaluator   FactorEvaluator
+	quantityPolicy    OrderQuantityPolicy
 }
 
 func NewBaselinePipeline(weatherLocation string) Pipeline {
@@ -94,19 +94,40 @@ func NewBaselinePipeline(weatherLocation string) Pipeline {
 // NewBaselinePipelineWithEvaluator keeps the LLM provider replaceable without
 // changing the baseline model, weather source, or HTTP layer.
 func NewBaselinePipelineWithEvaluator(weatherLocation string, evaluator FactorEvaluator) Pipeline {
+	return NewBaselinePipelineWithPolicy(weatherLocation, evaluator, WeekdayWriteoffPolicy{})
+}
+
+// NewBaselinePipelineWithPolicy allows the final quantity rule to be replaced
+// independently of forecasting, context loading, and factor evaluation.
+func NewBaselinePipelineWithPolicy(weatherLocation string, evaluator FactorEvaluator, policy OrderQuantityPolicy) Pipeline {
 	if evaluator == nil {
 		evaluator = StubFactorEvaluator{}
+	}
+	if policy == nil {
+		policy = WeekdayWriteoffPolicy{}
 	}
 	return Pipeline{
 		model:             WeekdayAverageModel{},
 		stages:            []EnrichmentStage{WriteoffHistoryStage{}},
 		automaticProvider: NewOpenMeteoContextProvider(weatherLocation),
 		factorEvaluator:   evaluator,
+		quantityPolicy:    policy,
 	}
 }
 
 func NewPipeline(model DemandModel, stages ...EnrichmentStage) Pipeline {
-	return Pipeline{model: model, stages: stages, factorEvaluator: StubFactorEvaluator{}}
+	return NewPipelineWithPolicy(model, WeekdayWriteoffPolicy{}, stages...)
+}
+
+// NewPipelineWithPolicy is the compact constructor for custom forecast models and
+// quantity policies. Automatic context can be added with NewBaselinePipelineWithPolicy.
+func NewPipelineWithPolicy(model DemandModel, policy OrderQuantityPolicy, stages ...EnrichmentStage) Pipeline {
+	if policy == nil {
+		policy = WeekdayWriteoffPolicy{}
+	}
+	return Pipeline{
+		model: model, stages: stages, factorEvaluator: StubFactorEvaluator{}, quantityPolicy: policy,
+	}
 }
 
 func (p Pipeline) Run(request Request) ([]Item, error) {
@@ -117,6 +138,22 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 		return nil, fmt.Errorf("target date is required")
 	}
 
+	items, err := p.forecastItems(request)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.enrichItems(request, items); err != nil {
+		return nil, err
+	}
+	automaticContext := p.contextForDate(request)
+	assessment := p.assessFactors(automaticContext, request.ManagerInstruction)
+	if err := p.calculateQuantities(request.TargetDate, items, assessment); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (p Pipeline) forecastItems(request Request) ([]Item, error) {
 	forecasts, err := p.model.Forecast(ForecastInput{
 		TargetDate: request.TargetDate,
 		Sales:      request.Sales,
@@ -137,12 +174,19 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 		})
 	}
 
+	return items, nil
+}
+
+func (p Pipeline) enrichItems(request Request, items []Item) error {
 	for _, stage := range p.stages {
 		if err := stage.Apply(request, items); err != nil {
-			return nil, fmt.Errorf("apply %T: %w", stage, err)
+			return fmt.Errorf("apply %T: %w", stage, err)
 		}
 	}
+	return nil
+}
 
+func (p Pipeline) contextForDate(request Request) AutomaticContext {
 	automaticContext := NewDateContext(request.TargetDate)
 	if p.automaticProvider != nil {
 		loadedContext, err := p.automaticProvider.ForDate(context.Background(), request.TargetDate)
@@ -159,57 +203,104 @@ func (p Pipeline) Run(request Request) ([]Item, error) {
 	if request.Holiday != nil {
 		automaticContext.Holiday = CalendarFact{Status: ContextAvailable, Value: request.Holiday}
 	}
+	return automaticContext
+}
+
+func (p Pipeline) assessFactors(automaticContext AutomaticContext, managerInstruction string) FactorAssessment {
 	evaluator := p.factorEvaluator
 	if evaluator == nil {
 		evaluator = StubFactorEvaluator{}
 	}
 	assessment, evaluationErr := evaluator.Evaluate(context.Background(), FactorEvaluationInput{
 		AutomaticContext:   automaticContext,
-		ManagerInstruction: request.ManagerInstruction,
+		ManagerInstruction: managerInstruction,
 	})
 	if evaluationErr != nil {
 		log.Printf("factor evaluator failed; using neutral multiplier 1: %v", evaluationErr)
-		assessment = fallbackFactorAssessment(automaticContext)
+		return fallbackFactorAssessment(automaticContext)
 	}
+	return assessment
+}
+
+func (p Pipeline) calculateQuantities(targetDate time.Time, items []Item, assessment FactorAssessment) error {
+	policy := p.quantityPolicy
+	if policy == nil {
+		policy = WeekdayWriteoffPolicy{}
+	}
+	logFactors := make([]string, 0, len(assessment.Proposals))
+	for _, proposal := range assessment.Proposals {
+		if proposal.Status == "applied" && proposal.Multiplier > 0 {
+			logFactors = append(logFactors, proposal.Code+"="+strconv.FormatFloat(proposal.Multiplier, 'f', 2, 64))
+		}
+	}
+	log.Printf("demand factors for %s: %s (status=%s)", targetDate.Format("2006-01-02"), strings.Join(logFactors, ", "), assessment.Status)
+
+	for i := range items {
+		result, err := policy.Calculate(items[i], assessment)
+		if err != nil {
+			return fmt.Errorf("calculate quantity for %q: %w", items[i].Position, err)
+		}
+		items[i].Quantity = result.Quantity
+		items[i].FactorMultiplier = result.Multiplier
+		items[i].FactorReason = result.Reason
+		log.Printf("quantity calculation for %s / %q: sales=%.2f, writeoffs=%.2f, base=%.2f, multiplier=%.2f, result=%.2f, quantity=%d",
+			targetDate.Format("2006-01-02"), items[i].Position,
+			items[i].SalesBaseline, items[i].WriteoffBaseline, result.BaseDemand,
+			result.Multiplier, result.AdjustedDemand, result.Quantity)
+	}
+	return nil
+}
+
+// QuantityResult keeps the calculated quantity and its audit details together.
+type QuantityResult struct {
+	Quantity       int
+	Multiplier     float64
+	Reason         string
+	BaseDemand     float64
+	AdjustedDemand float64
+}
+
+// OrderQuantityPolicy replaces the final conversion from baselines and assessed
+// factors to an order quantity. Inventory-aware policies can implement this later.
+type OrderQuantityPolicy interface {
+	Calculate(Item, FactorAssessment) (QuantityResult, error)
+}
+
+// WeekdayWriteoffPolicy is the current MVP policy: sales + half the writeoff
+// baseline, multiplied by all applied factor proposals and clamped to 0.5–1.5.
+type WeekdayWriteoffPolicy struct{}
+
+func (WeekdayWriteoffPolicy) Calculate(item Item, assessment FactorAssessment) (QuantityResult, error) {
 	multiplier := 1.0
 	reasons := make([]string, 0, len(assessment.Proposals))
-	logFactors := make([]string, 0, len(assessment.Proposals))
 	for _, proposal := range assessment.Proposals {
 		if proposal.Status != "applied" || proposal.Multiplier <= 0 {
 			continue
 		}
 		multiplier *= proposal.Multiplier
-		logFactors = append(logFactors, proposal.Code+"="+strconv.FormatFloat(proposal.Multiplier, 'f', 2, 64))
 		if strings.TrimSpace(proposal.Reason) != "" {
 			reasons = append(reasons, factorLabel(proposal.Code)+": "+strings.TrimSpace(proposal.Reason))
 		}
 	}
-	// Bound the composed multiplier too, since several valid factor
-	// coefficients can otherwise compound into an extreme recommendation.
+	// Bound the composed multiplier too, since valid factors can compound.
 	multiplier = math.Max(0.5, math.Min(1.5, multiplier))
-	log.Printf("demand factors for %s: %s; combined=%.2f (status=%s)",
-		request.TargetDate.Format("2006-01-02"), strings.Join(logFactors, ", "), multiplier, assessment.Status)
-	factorReason := strings.Join(reasons, "; ")
-	if factorReason == "" {
+	base := item.SalesBaseline + item.WriteoffBaseline/2
+	adjusted := base * multiplier
+	reason := strings.Join(reasons, "; ")
+	if reason == "" {
 		if assessment.Status == "fallback" {
-			factorReason = "Доступна только история продаж и списаний; внешние факторы не учтены."
+			reason = "Доступна только история продаж и списаний; внешние факторы не учтены."
 		} else {
-			factorReason = "Количество рассчитано по истории продаж и списаний за такой же день недели."
+			reason = "Количество рассчитано по истории продаж и списаний за такой же день недели."
 		}
 	}
-	for i := range items {
-		// Writeoff adjustment remains deterministic; Gemini supplies bounded
-		// contextual multipliers, which are composed and then applied to it.
-		items[i].FactorMultiplier = multiplier
-		items[i].FactorReason = factorReason
-		base := items[i].SalesBaseline + items[i].WriteoffBaseline/2
-		prediction := base * multiplier
-		items[i].Quantity = int(math.Ceil(math.Max(0, prediction)))
-		log.Printf("quantity calculation for %s / %q: sales=%.2f, writeoffs=%.2f, base=%.2f, multiplier=%.2f, result=%.2f, quantity=%d",
-			request.TargetDate.Format("2006-01-02"), items[i].Position,
-			items[i].SalesBaseline, items[i].WriteoffBaseline, base, multiplier, prediction, items[i].Quantity)
-	}
-	return items, nil
+	return QuantityResult{
+		Quantity:       int(math.Ceil(math.Max(0, adjusted))),
+		Multiplier:     multiplier,
+		Reason:         reason,
+		BaseDemand:     base,
+		AdjustedDemand: adjusted,
+	}, nil
 }
 
 func factorLabel(code string) string {
